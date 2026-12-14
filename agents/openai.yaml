@@ -1,0 +1,4 @@
+interface:
+  display_name: "Maze Madness 录屏"
+  short_description: "在 MuMu 跳转关卡并录制带游戏原声和同步手指动画的通关片段"
+  default_prompt: "用 $maze-madness-recording 录第 4 关，开局间隔点错两次，留一颗心通关。"
