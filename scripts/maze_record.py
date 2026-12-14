@@ -139,9 +139,11 @@ def capture(args):
                 if recorder.poll() is not None:
                     raise ValueError('录制在点击计划完成前结束。')
                 x, y = click['x'], click['y']
-                sp.run([*adb, 'shell', 'input', 'tap', str(x), str(y)], check=True, timeout=8)
+                command_start = time.perf_counter() - start
+                sp.run([*adb, 'shell', 'input', 'swipe', str(x), str(y),
+                        str(x), str(y), '60'], check=True, timeout=8)
                 command_end = time.perf_counter() - start
-                events.append(dict(click, command_end=command_end))
+                events.append(dict(click, command_start=command_start, command_end=command_end))
                 print(f'点击 {i:02d} ({x}, {y}) {command_end:.3f}s', flush=True)
             log, _ = recorder.communicate(timeout=args.tail + 8)
             if log:
@@ -189,7 +191,11 @@ def align(args):
     data = read_json(args.events)
     clicks = data['clicks'] if isinstance(data, dict) else data
     validate_clicks(clicks, 'command_end')
-    pending = deque((round(item['command_end']*FPS), item) for item in clicks)
+    if not math.isfinite(args.offset):
+        raise ValueError('--offset 必须为有限秒数。')
+    pending = deque((round((item['command_end']+args.offset)*FPS), item) for item in clicks)
+    if pending[0][0] < 22:
+        raise ValueError('校准后首次点击过早，缺少足够的响应前画面。')
     active, results, pairs = [], [], []
     with raw_reader(args.video, f'fps={FPS},scale={WIDTH//2}:{HEIGHT//2}') as decoder:
         for index, frame in enumerate(read_frames(decoder, WIDTH//2, HEIGHT//2)):
@@ -206,13 +212,15 @@ def align(args):
                 hit = next((i for i,(j,image) in enumerate(samples)
                             if center-8 <= j <= center+14 and np.abs(image-baseline).mean() > 32), None)
                 frame_index = samples[hit][0] if hit is not None else None
+                if frame_index in (center-8, center+14):
+                    frame_index = None
                 results.append(dict(click, frame=frame_index))
                 selected = hit if hit is not None else len(samples)//2
                 label = f'{len(results):02d} / {frame_index if frame_index is not None else "CHECK"}'
                 pairs.append((label, samples[max(0,selected-1)][1], samples[selected][1]))
     if pending or active:
         raise ValueError('录制在最后一处点击的检查区间结束前停止。')
-    write_json(args.contacts, {'fps': FPS, 'clicks': results})
+    write_json(args.contacts, {'fps': FPS, 'alignment_offset': args.offset, 'clicks': results})
     contact_sheet(pairs, args.contacts.with_suffix('.png'))
     print(f'找到 {sum(item["frame"] is not None for item in results)}/{len(results)} 处画面响应。')
 
@@ -330,6 +338,10 @@ def render(args):
             for n, original in enumerate(read_frames(decoder, WIDTH,HEIGHT),first):
                 count += 1
                 frame = original.copy()
+                if args.mask_bottom_ui:
+                    background = original[1850, 540]
+                    frame[1570:1730, 0:170] = background
+                    frame[1570:1835, 900:1080] = background
                 if index+1<len(motions) and n>=motions[index+1].start:
                     index += 1
                 if index>=0 and n<=motions[-1].contact+30:
@@ -397,6 +409,8 @@ def main():
     match.add_argument('video',type=Path)
     match.add_argument('events',type=Path)
     match.add_argument('contacts',type=Path)
+    match.add_argument('--offset',type=float,default=0,
+                       help='视频响应时间相对 ADB command_end 的校准偏移秒数，可为负数。')
     match.set_defaults(run=align)
     compose = commands.add_parser('render')
     compose.add_argument('video',type=Path)
@@ -408,6 +422,8 @@ def main():
     compose.add_argument('--start',type=float,default=1)
     compose.add_argument('--end',type=float)
     compose.add_argument('--review',type=Path)
+    compose.add_argument('--mask-bottom-ui',action=argparse.BooleanOptionalAction,default=True,
+                         help='默认遮挡底部灯泡、# 和 Debug !，保留顶部 UI。')
     compose.set_defaults(run=render)
     args = parser.parse_args()
     if args.command=='render' and args.hand and not args.tip:
